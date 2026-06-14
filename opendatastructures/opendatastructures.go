@@ -113,11 +113,7 @@ func (c *Client) pace() {
 }
 
 func backoff(attempt int) time.Duration {
-	d := time.Duration(attempt) * 500 * time.Millisecond
-	if d > 5*time.Second {
-		d = 5 * time.Second
-	}
-	return d
+	return min(time.Duration(attempt)*500*time.Millisecond, 5*time.Second)
 }
 
 // Page is a scaffold stub kept for URI driver compatibility (domain.go).
@@ -228,8 +224,8 @@ func chaptersFromURL(ctx context.Context, c *Client, url, lang string) ([]*Chapt
 		// When testing against a local server the URL carries the base already.
 		if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
 			// Extract base from url prefix up to /ods-.
-			if idx := strings.Index(url, "/ods-"); idx >= 0 {
-				base = url[:idx]
+			if b, _, ok := strings.Cut(url, "/ods-"); ok {
+				base = b
 			}
 		}
 		fullURL := fmt.Sprintf("%s/ods-%s/%s", base, lang, href)
