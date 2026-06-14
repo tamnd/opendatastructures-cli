@@ -36,12 +36,12 @@ func (Domain) Info() kit.DomainInfo {
 		Hosts:  []string{Host},
 		Identity: kit.Identity{
 			Binary: "opendatastructures",
-			Short:  "A command line for opendatastructures.",
-			Long: `A command line for opendatastructures.
+			Short:  "Browse the Open Data Structures book from the command line",
+			Long: `Browse the Open Data Structures book by Pat Morin from the command line.
 
-opendatastructures reads public opendatastructures data over plain HTTPS, shapes it into
-clean records, and prints output that pipes into the rest of your tools. No API
-key, nothing to run alongside it.`,
+opendatastructures reads public data from opendatastructures.org over plain HTTPS,
+shapes it into clean records, and prints output that pipes into the rest of your
+tools. No API key, nothing to run alongside it.`,
 			Site: Host,
 			Repo: "https://github.com/tamnd/opendatastructures-cli",
 		},
@@ -66,6 +66,11 @@ func (Domain) Register(app *kit.App) {
 	kit.Handle(app, kit.OpMeta{Name: "links", Group: "read", List: true,
 		Summary: "List the pages a page links to", URIType: "page",
 		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, listLinks)
+
+	// Chapters: list numbered chapters from Contents.html.
+	kit.Handle(app, kit.OpMeta{Name: "chapters", Group: "read", List: true,
+		Summary: "List chapters of the Open Data Structures book"},
+		listChapters)
 }
 
 // newClient builds the client from the host-resolved config, so a host and the
@@ -105,6 +110,12 @@ type listRef struct {
 	Client *Client `kit:"inject"`
 }
 
+type chaptersIn struct {
+	Lang   string  `kit:"flag" help:"language edition: python|java|cpp" default:"python"`
+	Limit  int     `kit:"flag,inherit" help:"max results"`
+	Client *Client `kit:"inject"`
+}
+
 // --- handlers ---
 
 func getPage(ctx context.Context, in pageRef, emit func(*Page) error) error {
@@ -113,6 +124,22 @@ func getPage(ctx context.Context, in pageRef, emit func(*Page) error) error {
 		return mapErr(err)
 	}
 	return emit(p)
+}
+
+func listChapters(ctx context.Context, in chaptersIn, emit func(*Chapter) error) error {
+	chapters, err := in.Client.Chapters(ctx, in.Lang)
+	if err != nil {
+		return mapErr(err)
+	}
+	for i, ch := range chapters {
+		if in.Limit > 0 && i >= in.Limit {
+			break
+		}
+		if err := emit(ch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func listLinks(ctx context.Context, in listRef, emit func(*Page) error) error {

@@ -1,10 +1,10 @@
 // Package opendatastructures is the library behind the opendatastructures command line:
-// the HTTP client, request shaping, and the typed data models for opendatastructures.
+// the HTTP client, request shaping, and the typed data models for the Open Data
+// Structures book at opendatastructures.org.
 //
 // The Client here is the spine every command shares. It sets a real
 // User-Agent, paces requests so a busy session stays polite, and retries the
 // transient failures (429 and 5xx) that any public site throws under load.
-// Build your endpoint calls and JSON decoding on top of it.
 package opendatastructures
 
 import (
@@ -13,23 +13,21 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// DefaultUserAgent identifies the client to opendatastructures. A real, honest
-// User-Agent is both polite and the thing most likely to keep you unblocked.
+// DefaultUserAgent identifies the client to opendatastructures.org.
 const DefaultUserAgent = "opendatastructures/dev (+https://github.com/tamnd/opendatastructures-cli)"
 
-// Host is the site this client talks to, and the host the URI driver in
-// domain.go claims. The scaffold points it at opendatastructures.com; change it once you
-// know the real endpoints you want to read.
-const Host = "opendatastructures.com"
+// Host is the site this client talks to.
+const Host = "opendatastructures.org"
 
 // BaseURL is the root every request is built from.
 const BaseURL = "https://" + Host
 
-// Client talks to opendatastructures over HTTP.
+// Client talks to opendatastructures.org over HTTP.
 type Client struct {
 	HTTP      *http.Client
 	UserAgent string
@@ -40,20 +38,19 @@ type Client struct {
 	last time.Time
 }
 
-// NewClient returns a Client with sensible defaults: a 30s timeout, a 200ms
-// minimum gap between requests, and five retries on transient errors.
+// NewClient returns a Client with sensible defaults: a 30s timeout, a 500ms
+// minimum gap between requests, and three retries on transient errors.
 func NewClient() *Client {
 	return &Client{
 		HTTP:      &http.Client{Timeout: 30 * time.Second},
 		UserAgent: DefaultUserAgent,
-		Rate:      200 * time.Millisecond,
-		Retries:   5,
+		Rate:      500 * time.Millisecond,
+		Retries:   3,
 	}
 }
 
 // Get fetches url and returns the response body. It paces and retries according
-// to the client's settings. The caller owns nothing extra; the body is read
-// fully and closed here.
+// to the client's settings.
 func (c *Client) Get(ctx context.Context, url string) ([]byte, error) {
 	var lastErr error
 	for attempt := 0; attempt <= c.Retries; attempt++ {
@@ -123,11 +120,7 @@ func backoff(attempt int) time.Duration {
 	return d
 }
 
-// Page is the scaffold's one example record: a single page, addressed by the
-// path that names it on opendatastructures.com. It is a stand-in for the typed records you
-// will model from the real opendatastructures endpoints. The kit struct tags make it
-// addressable as a resource URI (see domain.go): ID is the URI id, and Body is
-// the long text `opendatastructures cat` and the Markdown export print.
+// Page is a scaffold stub kept for URI driver compatibility (domain.go).
 type Page struct {
 	ID    string `json:"id" kit:"id"`
 	URL   string `json:"url"`
@@ -135,9 +128,7 @@ type Page struct {
 	Body  string `json:"body,omitempty" kit:"body"`
 }
 
-// GetPage fetches one page by its path (for example "wiki/Go") and returns it as
-// a record. The scaffold keeps a plain-text preview of the response as the body;
-// replace the parsing with the real fields once you know the endpoint's shape.
+// GetPage fetches one page by its path and returns it as a record.
 func (c *Client) GetPage(ctx context.Context, path string) (*Page, error) {
 	path = strings.Trim(path, "/")
 	url := BaseURL + "/" + path
@@ -148,9 +139,7 @@ func (c *Client) GetPage(ctx context.Context, path string) (*Page, error) {
 	return &Page{ID: path, URL: url, Title: path, Body: pageText(body)}, nil
 }
 
-// PageLinks fetches a page and returns the same-host pages it links to, as page
-// stubs. It shows the member-listing pattern the URI driver relies on: every
-// stub carries enough (an id and a URL) to be addressed and followed on its own.
+// PageLinks fetches a page and returns the same-host pages it links to.
 func (c *Client) PageLinks(ctx context.Context, path string, limit int) ([]*Page, error) {
 	path = strings.Trim(path, "/")
 	body, err := c.Get(ctx, BaseURL+"/"+path)
@@ -175,10 +164,13 @@ func (c *Client) PageLinks(ctx context.Context, path string, limit int) ([]*Page
 var (
 	hrefRE = regexp.MustCompile(`href="(/[^":#?]+)"`)
 	tagRE  = regexp.MustCompile(`<[^>]+>`)
+
+	// linkRe matches uppercase <A HREF="...">text</A> as used in opendatastructures.org HTML.
+	linkRe = regexp.MustCompile(`(?i)<A[^>]+HREF="([^"]+)"[^>]*>([^<]+)</A>`)
+	numRe  = regexp.MustCompile(`^(\d+)\.\s+(.+)$`)
 )
 
-// linkPaths pulls the relative link targets out of an HTML response, so a list
-// op can turn each into an addressable page stub.
+// linkPaths pulls the relative link targets out of an HTML response.
 func linkPaths(body []byte) []string {
 	var out []string
 	for _, m := range hrefRE.FindAllSubmatch(body, -1) {
@@ -189,12 +181,69 @@ func linkPaths(body []byte) []string {
 	return out
 }
 
-// pageText reduces an HTML response to a short plain-text preview, a stand-in
-// for the typed extract a real endpoint would hand you.
+// pageText reduces an HTML response to a short plain-text preview.
 func pageText(body []byte) string {
 	s := strings.Join(strings.Fields(tagRE.ReplaceAllString(string(body), " ")), " ")
 	if len(s) > 500 {
 		s = s[:500]
 	}
 	return s
+}
+
+// Chapters fetches the chapter list for the given language edition.
+// lang must be one of "python", "java", "cpp". Defaults to "python".
+func (c *Client) Chapters(ctx context.Context, lang string) ([]*Chapter, error) {
+	if lang == "" {
+		lang = "python"
+	}
+	url := fmt.Sprintf("%s/ods-%s/Contents.html", BaseURL, lang)
+	return chaptersFromURL(ctx, c, url, lang)
+}
+
+// chaptersFromURL fetches the given Contents.html URL and parses numbered chapters.
+// It is extracted so tests can point it at a local test server.
+func chaptersFromURL(ctx context.Context, c *Client, url, lang string) ([]*Chapter, error) {
+	body, err := c.Get(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	html := string(body)
+	matches := linkRe.FindAllStringSubmatch(html, -1)
+	seen := map[int]bool{}
+	var chapters []*Chapter
+	rank := 1
+	for _, m := range matches {
+		href := m[1]
+		title := strings.TrimSpace(m[2])
+		nm := numRe.FindStringSubmatch(title)
+		if nm == nil {
+			continue
+		}
+		num, _ := strconv.Atoi(nm[1])
+		if seen[num] {
+			continue
+		}
+		seen[num] = true
+		base := BaseURL
+		// When testing against a local server the URL carries the base already.
+		if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
+			// Extract base from url prefix up to /ods-.
+			if idx := strings.Index(url, "/ods-"); idx >= 0 {
+				base = url[:idx]
+			}
+		}
+		fullURL := fmt.Sprintf("%s/ods-%s/%s", base, lang, href)
+		chapters = append(chapters, &Chapter{
+			Rank:   rank,
+			Number: num,
+			Title:  nm[2],
+			Lang:   lang,
+			URL:    fullURL,
+		})
+		rank++
+	}
+	if len(chapters) == 0 {
+		return nil, fmt.Errorf("no chapters found")
+	}
+	return chapters, nil
 }
